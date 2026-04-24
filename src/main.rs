@@ -12,7 +12,6 @@ pub struct Balloon {
     pub team: String,
     pub location: Option<String>,
     pub total: std::collections::HashMap<String, TotalValue>,
-    pub awards: String,
     pub balloonid: usize,
 }
 
@@ -23,7 +22,6 @@ struct BalloonOutput {
     pub location: String,
     pub color: String,
     pub total: String,
-    pub awards: String,
 }
 
 impl From<Balloon> for BalloonOutput {
@@ -33,7 +31,6 @@ impl From<Balloon> for BalloonOutput {
             team,
             location,
             total,
-            awards,
             ..
         } = b;
         let location = location.unwrap_or_else(|| "unknown".to_owned());
@@ -45,7 +42,6 @@ impl From<Balloon> for BalloonOutput {
             location,
             color,
             total,
-            awards,
         }
     }
 }
