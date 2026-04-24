@@ -64,8 +64,8 @@ struct Config {
 }
 
 pub mod prelude {
-    pub use crate::error::{Error, Result};
     pub use crate::Balloon;
+    pub use crate::error::{Error, Result};
     pub use reqwest::Url;
     pub use serde::{Deserialize, Serialize};
     pub use std::time::Duration;
