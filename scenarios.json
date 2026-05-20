@@ -1,0 +1,65 @@
+[
+  {
+    "problem": "A",
+    "team": "Plain ASCII Team",
+    "location": "F3",
+    "total": {"A": {"color": "red"}},
+    "balloonid": 1
+  },
+  {
+    "problem": "B",
+    "team": "Müller & Söhne",
+    "location": "C5",
+    "total": {"B": {"color": "blue"}},
+    "balloonid": 2
+  },
+  {
+    "problem": "C",
+    "team": "Søren Kjær",
+    "location": "M9",
+    "total": {"C": {"color": "green"}},
+    "balloonid": 3
+  },
+  {
+    "problem": "D",
+    "team": "Team π",
+    "location": "A1",
+    "total": {"D": {"color": "yellow"}},
+    "balloonid": 4
+  },
+  {
+    "problem": "A",
+    "team": "Łódź Łodzianie",
+    "location": "G8",
+    "total": {"A": {"color": "red"}},
+    "balloonid": 5
+  },
+  {
+    "problem": "B",
+    "team": "Team 🎈 Balloon",
+    "location": "H6",
+    "total": {"B": {"color": "blue"}},
+    "balloonid": 6
+  },
+  {
+    "problem": "C",
+    "team": "Naïve façade",
+    "location": "A6",
+    "total": {"C": {"color": "green"}},
+    "balloonid": 7
+  },
+  {
+    "problem": "D",
+    "team": "∀x∈S: ⊕",
+    "location": null,
+    "total": {"D": {"color": "yellow"}},
+    "balloonid": 8
+  },
+  {
+    "problem": "A",
+    "team": "Bottom Right Team",
+    "location": "O9",
+    "total": {"A": {"color": "red"}},
+    "balloonid": 9
+  }
+]

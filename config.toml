@@ -1,26 +1,37 @@
-printer = "/dev/usb/lp0"
-encoding = "gb2312"
+printer = "/dev/thermal-printer"
 
-# Adjust it for your printer.  Different printer may have different control
-# sequences.  Some printers may need extra trailing empty lines.
+# Receipts are encoded as PC850 directly (via the oem_cp crate); the
+# printer is configured to render PC850 via the `ESC t 2` sequence at
+# the start of the format. The map relies on PC850 box-drawing and
+# shading glyphs and is byte-spliced in after PC850 encoding.
+#
+# Adjust it for your printer. Different printers may have different
+# control sequences. Some printers may need extra trailing empty lines.
+#
+# \u001b@        = ESC @     -> initialize printer (clear formatting)
+# \u001bt\u0002  = ESC t 2   -> select character code table PC850
+# \u001dVB\u0003 = GS V B 3 -> feed 3 lines, then full cut
 format="""
-\u001b@Congratulation to {{team}}
-at \u001b\u0021\u0010\u001b\u000e{{location}}\u001b\u0021\u0000\u001b\u0014
-for \u001b\u0021\u0010\u001b\u000e{{problem}}\u001b\u0021\u0000\u001b\u0014
+\u001b@\u001bt\u0002Congratulation to {{team}}
+at \u001b!\u0010\u001b\u000e{{location}}\u001b!\u0000\u001b\u0014 for \u001b!\u0010\u001b\u000e{{problem}}\u001b!\u0000\u001b\u0014
 (color: {{color}})
-{{awards}}
-in 2024 Xidian University Programming Contest
-
-
-
-"""
+{{map}}
+in the NWERC 2026 at KIT
+\u001dVB\u0003"""
 
 [domjudge]
 # The trailing "/" is necessary.
-url = "http://192.168.124.233/domjudge/"
+# url = "http://192.168.124.233/domjudge/"
+url = "http://localhost:8080"
 contest_id = "demo"
 user = "balloonbot"
 password = "congratulate_grand_masters"
 
 [color]
-A = "淡紫色"
+# Per-problem balloon color overrides. Keys are problem letters from
+# DomJudge; values are short human-readable color names. Anything not
+# listed here falls back to the color stored in DomJudge's totals.
+A = "red"
+B = "blue"
+C = "green"
+D = "yellow"

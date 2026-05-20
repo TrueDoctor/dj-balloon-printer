@@ -15,8 +15,36 @@ futures = "0.3.32"
 rustyline = "18.0.0"
 text_placeholder = { version = "0.5.1", features = ["struct_context"] }
 regex = "1.5"
-encoding_rs = "0.8.35"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+oem_cp = "2.1.2"
+tokio-serial = "5.4.5"
 
 [dependencies.tokio]
 version = "1.10.0"
-features = ["macros", "rt-multi-thread", "sync", "fs"]
+features = ["macros", "rt-multi-thread", "sync", "fs", "process", "time", "io-util"]
+
+[[bin]]
+name = "dj-balloon-printer"
+path = "src/main.rs"
+
+[[bin]]
+name = "mock-dj"
+path = "src/bin/mock_dj.rs"
+
+[[bin]]
+name = "print-charset"
+path = "src/bin/print_charset.rs"
+
+[[bin]]
+name = "print-map-test"
+path = "src/bin/print_map_test.rs"
+
+[[bin]]
+name = "probe-status"
+path = "src/bin/probe_status.rs"
+
+[dependencies.axum]
+version = "0.7"
