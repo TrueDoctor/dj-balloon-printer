@@ -1,7 +1,7 @@
 [
   {
     "problem": "A",
-    "team": "Plain ASCII Team",
+    "team": "Plain ASCII Team with a very looong name which is longer than the paper",
     "location": "F3",
     "total": {"A": {"color": "red"}},
     "balloonid": 1

@@ -84,7 +84,11 @@ impl PrinterStatus {
         }
     }
 
-    fn unknown() -> Self {
+    /// A status meaning "we have not successfully talked to the printer."
+    /// Used both as the initial state before the first poll and whenever
+    /// a status query times out. `is_clean()` treats it as a fault, so
+    /// the dashboard shows red ("unreachable") until a real poll lands.
+    pub fn unknown() -> Self {
         Self {
             unreachable: true,
             ..Default::default()

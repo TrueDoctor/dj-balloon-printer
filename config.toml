@@ -12,7 +12,8 @@ printer = "/dev/thermal-printer"
 # \u001bt\u0002  = ESC t 2   -> select character code table PC850
 # \u001dVB\u0003 = GS V B 3 -> feed 3 lines, then full cut
 format="""
-\u001b@\u001bt\u0002Congratulation to {{team}}
+\u001b@\u001bt\u0002Congratulation to:
+{{team}}
 at \u001b!\u0010\u001b\u000e{{location}}\u001b!\u0000\u001b\u0014 for \u001b!\u0010\u001b\u000e{{problem}}\u001b!\u0000\u001b\u0014
 (color: {{color}})
 {{map}}
@@ -21,10 +22,8 @@ in the NWERC 2026 at KIT
 
 [domjudge]
 # The trailing "/" is necessary.
-# url = "http://192.168.124.233/domjudge/"
-url = "http://localhost:8080"
+url = "https://www.domjudge.org/demoweb/"
 contest_id = "demo"
-user = "balloonbot"
 password = "congratulate_grand_masters"
 
 [color]

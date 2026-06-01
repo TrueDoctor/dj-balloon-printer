@@ -1,0 +1,385 @@
+//! Stateless rendering helpers for the dashboard. Everything here takes
+//! a borrowed snapshot and a `Rect` and draws into a `Frame` — no locks,
+//! no shared state. The snapshot is built once per frame in `tui.rs`.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
+
+use crate::Balloon;
+use crate::board::DjHealth;
+use crate::status::PrinterStatus;
+use crate::tui::log_layer::LogLine;
+use crate::tui::snapshot::{DjSnapshot, FrameSnapshot};
+use tracing::Level;
+
+/// Map a balloon's contest color string onto a terminal color. Unknown
+/// strings fall back to white so a typo'd color name is still legible.
+fn balloon_color(name: &str) -> Color {
+    match name.to_ascii_lowercase().as_str() {
+        "red" => Color::Red,
+        "blue" => Color::Blue,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "orange" => Color::Rgb(255, 165, 0),
+        "purple" | "violet" => Color::Magenta,
+        "pink" => Color::Rgb(255, 105, 180),
+        "cyan" => Color::Cyan,
+        "white" => Color::White,
+        "black" | "grey" | "gray" => Color::Gray,
+        _ => Color::White,
+    }
+}
+
+/// Pull the display color string out of a balloon (its problem's entry
+/// in the `total` map), defaulting to "?" when absent.
+fn color_of(b: &Balloon) -> String {
+    b.total
+        .get(&b.problem)
+        .map(|t| t.color.clone())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// Truncate a string to `max` display columns, appending an ellipsis if
+/// it was cut. Operates on chars (good enough for team names; the
+/// receipt path does the real Unicode work).
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+/// One balloon rendered as a `ListItem`:
+///   `#42 F3 ● red`        (id, location, color dot, color name)
+///   `  TeamName        ✓` (team, state icon)
+///   `  ↳ paper out`       (reason line — only for non-Acked outcomes)
+///
+/// `reason` is `Some` only in the done column for deferred/failed cards;
+/// pending/printing pass `None`.
+fn balloon_item(b: &Balloon, icon: &str, reason: Option<&str>, width: usize) -> ListItem<'static> {
+    let color_name = color_of(b);
+    let dot_style = Style::default().fg(balloon_color(&color_name));
+    let loc = b.location.clone().unwrap_or_else(|| "??".to_string());
+
+    let header = Line::from(vec![
+        Span::styled(
+            format!("#{} ", b.balloonid),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("{loc} ")),
+        Span::styled("●", dot_style),
+        Span::raw(format!(" {color_name}")),
+    ]);
+
+    // Team line: leave room for the trailing icon.
+    let team_width = width.saturating_sub(4);
+    let team = truncate(&b.team, team_width.max(4));
+    let body = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(team, Style::default().fg(Color::Gray)),
+        Span::raw(format!(" {icon}")),
+    ]);
+
+    let mut lines = vec![header, body];
+    if let Some(reason) = reason {
+        lines.push(Line::from(Span::styled(
+            format!("  ↳ {}", truncate(reason, width.saturating_sub(4).max(4))),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    ListItem::new(lines)
+}
+
+/// Render the three balloon columns (pending / printing / done).
+pub fn balloons(f: &mut Frame, area: Rect, snap: &FrameSnapshot) {
+    let outer = Block::default()
+        .borders(Borders::ALL)
+        .title(" Balloons ");
+    let inner = outer.inner(area);
+    f.render_widget(outer, area);
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(33),
+            Constraint::Percentage(33),
+            Constraint::Percentage(34),
+        ])
+        .split(inner);
+
+    let col_w = cols[0].width.saturating_sub(2) as usize;
+
+    // Pending column.
+    let pending_items: Vec<ListItem> = snap
+        .pending
+        .iter()
+        .map(|b| balloon_item(b, "·", None, col_w))
+        .collect();
+    let pending = List::new(pending_items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" pending({}) ", snap.pending.len())),
+    );
+    f.render_widget(pending, cols[0]);
+
+    // Printing column.
+    let printing_items: Vec<ListItem> = snap
+        .printing
+        .iter()
+        .map(|b| balloon_item(b, "»", None, col_w))
+        .collect();
+    let printing = List::new(printing_items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" printing({}) ", snap.printing.len())),
+    );
+    f.render_widget(printing, cols[1]);
+
+    // Done column — newest first (already ordered that way in snapshot).
+    let done_items: Vec<ListItem> = snap
+        .recent
+        .iter()
+        .map(|(b, outcome)| balloon_item(b, outcome.icon(), outcome.reason(), col_w))
+        .collect();
+    let done = List::new(done_items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" done({}) ", snap.recent.len())),
+    );
+    f.render_widget(done, cols[2]);
+}
+
+/// Map a printer status to its indicator color (green clean, yellow on
+/// paper-low only, red on any hard fault).
+fn printer_indicator(ps: &PrinterStatus) -> Color {
+    if ps.is_clean() {
+        if ps.paper_near_end {
+            Color::Yellow
+        } else {
+            Color::Green
+        }
+    } else {
+        Color::Red
+    }
+}
+
+/// One `label: STATE` flag cell. When `known` is false (printer
+/// unreachable) we can't trust the flag, so show a gray `?` rather than
+/// a misleading green `OK`.
+fn flag_row(label: &str, bad: bool, known: bool) -> Span<'static> {
+    let (mark, color) = if !known {
+        ("?", Color::DarkGray)
+    } else if bad {
+        ("FAULT", Color::Red)
+    } else {
+        ("OK", Color::Green)
+    };
+    Span::styled(format!("{label}: {mark}  "), Style::default().fg(color))
+}
+
+/// Render the printer status pane.
+pub fn printer_pane(f: &mut Frame, area: Rect, snap: &FrameSnapshot) {
+    let ps = &snap.printer;
+    let indicator = printer_indicator(ps);
+    let state_word = if snap.paused {
+        "paused"
+    } else {
+        ps.label()
+    };
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("● ", Style::default().fg(indicator)),
+            Span::styled(
+                state_word.to_string(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            flag_row("paper", ps.paper_end, !ps.unreachable),
+            flag_row("cover", ps.cover_open, !ps.unreachable),
+        ]),
+        Line::from(vec![
+            Span::raw(format!("printed: {}  ", snap.printed)),
+            Span::raw(format!("retries: {}", snap.retries)),
+        ]),
+    ];
+
+    // Last worker-level error, if any, so the operator sees recent
+    // trouble without scrolling the log.
+    if let Some(err) = &snap.last_error {
+        lines.push(Line::from(Span::styled(
+            format!("last: {}", truncate(err, 30)),
+            Style::default().fg(Color::Red),
+        )));
+    }
+
+    let pane = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Printer "),
+    );
+    f.render_widget(pane, area);
+}
+
+/// Render the DomJudge status pane.
+pub fn domjudge_pane(f: &mut Frame, area: Rect, dj: &DjSnapshot) {
+    let (indicator, word) = match dj.health {
+        DjHealth::Connected => (Color::Green, "connected"),
+        DjHealth::Stale => (Color::Yellow, "stale"),
+        DjHealth::Down => (Color::Red, "down"),
+    };
+
+    let fetch_line = match dj.age_secs {
+        Some(s) => format!("last fetch: {s}s ago"),
+        None => "last fetch: never".to_string(),
+    };
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("● ", Style::default().fg(indicator)),
+            Span::styled(
+                word.to_string(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(Span::raw(fetch_line)),
+    ];
+
+    if let Some(err) = &dj.last_error {
+        lines.push(Line::from(Span::styled(
+            format!("error: {}", truncate(err, 30)),
+            Style::default().fg(Color::Red),
+        )));
+    } else {
+        lines.push(Line::from(Span::raw("pending fetch: ok")));
+    }
+
+    let pane = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" DomJudge "),
+    );
+    f.render_widget(pane, area);
+}
+
+/// Prominent yellow banner shown above the panes when paper is low.
+pub fn paper_low_banner(f: &mut Frame, area: Rect) {
+    let banner = Paragraph::new(Line::from(Span::styled(
+        "⚠ paper low — load a new roll soon",
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )))
+    .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(banner, area);
+}
+
+fn level_color(level: &Level) -> Color {
+    match *level {
+        Level::ERROR => Color::Red,
+        Level::WARN => Color::Yellow,
+        Level::INFO => Color::Reset,
+        Level::DEBUG | Level::TRACE => Color::DarkGray,
+    }
+}
+
+/// Format a `SystemTime` as `HH:MM:SS` in local-ish wall time. We avoid
+/// pulling in chrono: derive H/M/S from the unix timestamp directly.
+fn hms(at: std::time::SystemTime) -> String {
+    let secs = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let s = secs % 60;
+    let m = (secs / 60) % 60;
+    let h = (secs / 3600) % 24;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// Render the log pane from the most recent lines that fit.
+pub fn log_pane(f: &mut Frame, area: Rect, lines: &[LogLine]) {
+    let block = Block::default().borders(Borders::ALL).title(" Logs ");
+    let inner_h = block.inner(area).height as usize;
+
+    // Take the tail that fits the pane height.
+    let start = lines.len().saturating_sub(inner_h.max(1));
+    let visible = &lines[start..];
+
+    let rendered: Vec<Line> = visible
+        .iter()
+        .map(|l| {
+            Line::from(vec![
+                Span::styled(
+                    format!("{} ", hms(l.at)),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("{:5} ", l.level.as_str()),
+                    Style::default().fg(level_color(&l.level)),
+                ),
+                Span::styled(l.text.clone(), Style::default().fg(level_color(&l.level))),
+            ])
+        })
+        .collect();
+
+    let para = Paragraph::new(rendered).block(block).wrap(Wrap { trim: false });
+    f.render_widget(para, area);
+}
+
+/// Footer with the key hints.
+pub fn footer(f: &mut Frame, area: Rect, paused: bool) {
+    let pause_hint = if paused {
+        Span::styled("[r] resume", Style::default().fg(Color::Green))
+    } else {
+        Span::styled("[p] pause", Style::default().fg(Color::Yellow))
+    };
+    let line = Line::from(vec![
+        pause_hint,
+        Span::raw("  [q] quit  [?] help"),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+/// Centered help overlay, drawn last so it sits on top.
+pub fn help_overlay(f: &mut Frame, full: Rect) {
+    let w = 40u16.min(full.width.saturating_sub(4));
+    let h = 9u16.min(full.height.saturating_sub(2));
+    let x = full.x + (full.width.saturating_sub(w)) / 2;
+    let y = full.y + (full.height.saturating_sub(h)) / 2;
+    let area = Rect::new(x, y, w, h);
+
+    let text = vec![
+        Line::from(Span::styled(
+            "Keys",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from("  p   pause the worker"),
+        Line::from("  r   resume the worker"),
+        Line::from("  q   quit (graceful)"),
+        Line::from("  ?   toggle this help"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "press ? or Esc to close",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+
+    // Clear the area behind the overlay so the dashboard doesn't bleed
+    // through.
+    f.render_widget(ratatui::widgets::Clear, area);
+    let pane = Paragraph::new(text).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Help ")
+            .style(Style::default().bg(Color::Black)),
+    );
+    f.render_widget(pane, area);
+}
