@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 pub enum BalloonOutcome {
     /// Printed and DomJudge acknowledged — the happy path.
     Acked,
+    /// The operator manually marked this done (key `d`) without the
+    /// printer succeeding — the balloon was relayed by hand. Acked on
+    /// DomJudge so it won't reprint. Rendered distinctly so an accidental
+    /// keypress is obvious at a glance.
+    ManualAck,
     /// Printed, but the ack was deferred (post-print status stayed
     /// dirty, or the ack call failed after retries). Will reprint on
     /// restart. The string is the operator-facing reason.
@@ -39,19 +44,23 @@ impl BalloonOutcome {
     pub fn icon(&self) -> &'static str {
         match self {
             BalloonOutcome::Acked => "✓",
+            BalloonOutcome::ManualAck => "M",
             BalloonOutcome::DeferredAck(_) => "~",
             BalloonOutcome::Failed(_) => "✗",
         }
     }
 
     /// The operator-facing reason a balloon didn't cleanly ack, if any.
-    /// `Acked` has none.
+    /// `Acked` has none; `ManualAck` carries a fixed explanatory note so
+    /// an accidental press is visible on the card.
     pub fn reason(&self) -> Option<&str> {
         match self {
             BalloonOutcome::Acked => None,
+            BalloonOutcome::ManualAck => Some("manually marked done"),
             BalloonOutcome::DeferredAck(r) | BalloonOutcome::Failed(r) => Some(r.as_str()),
         }
     }
+
 }
 
 /// Number of finished balloons retained for the "done" column. Older
@@ -96,6 +105,16 @@ impl BalloonBoard {
     /// for recovered balloons that were never in `pending`.
     pub fn start_printing_balloon(&mut self, balloon: Balloon) {
         self.printing = Some(balloon);
+    }
+
+    /// Move the currently-printing balloon back to the front of `pending`
+    /// (no-op if nothing is printing). Used when a print is interrupted
+    /// by a pause, so the balloon isn't lost and is the next one served
+    /// on resume.
+    pub fn requeue_printing(&mut self) {
+        if let Some(b) = self.printing.take() {
+            self.pending.push_front(b);
+        }
     }
 
     /// Terminal transition: the balloon identified by `balloon_id`
@@ -211,8 +230,11 @@ mod tests {
             problem: "A".to_string(),
             team: format!("Team {id}"),
             location: Some("F3".to_string()),
+            affiliation: None,
+            affiliationid: None,
             total: HashMap::new(),
             balloonid: id,
+            time: None,
         }
     }
 

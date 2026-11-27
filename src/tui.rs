@@ -162,6 +162,11 @@ async fn handle_key(key: KeyEvent, tx: &mpsc::Sender<Command>, ui: &mut UiState)
                 ui.paused = false;
             }
         }
+        KeyCode::Char('d') => {
+            // Manually mark the currently-printing balloon done (relayed
+            // by hand). The worker acks it without printing.
+            let _ = tx.send(Command::MarkDone).await;
+        }
         KeyCode::Char('?') => ui.show_help = !ui.show_help,
         KeyCode::Esc if ui.show_help => ui.show_help = false,
         _ => {}

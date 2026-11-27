@@ -26,8 +26,23 @@ pub struct Balloon {
     pub problem: String,
     pub team: String,
     pub location: Option<String>,
+    /// Team affiliation as reported by DomJudge, e.g. "Karlsruhe Institute
+    /// of Technology". `None` if the balloon endpoint omits it. Used by the
+    /// optional affiliation filter to restrict printing to one institution.
+    #[serde(default)]
+    pub affiliation: Option<String>,
+    /// Stable numeric id of the affiliation. Preferred filter key since it
+    /// is immune to spelling/encoding variation in the name string.
+    #[serde(default)]
+    pub affiliationid: Option<i64>,
     pub total: std::collections::HashMap<String, TotalValue>,
     pub balloonid: usize,
+    /// Solve time as a Unix epoch timestamp string (seconds, with a
+    /// fractional part), e.g. "1764507596.663000000". `None` if DomJudge
+    /// omits it. Combined with the contest start to show a
+    /// contest-relative "solved at H:MM:SS" on the receipt.
+    #[serde(default)]
+    pub time: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -37,23 +52,81 @@ struct BalloonOutput {
     pub location: String,
     pub color: String,
     pub total: String,
+    /// The balloons this team should *already* have, i.e. their earlier
+    /// solves (every problem in `total` except the current one), one per
+    /// line as `  <letter> <color>`. Empty when this is their first
+    /// balloon. Lets the runner cross-check the team's existing balloons.
+    /// Rendered via the `{{previous}}` template placeholder.
+    pub previous: String,
+    /// Contest-relative solve time as `H:MM:SS` (e.g. `2:14:07`), or empty
+    /// if the balloon's time or the contest start is unknown. Rendered via
+    /// the `{{solved}}` placeholder.
+    pub solved: String,
     /// Multi-line ASCII vibe-map of the venue with the team's location
     /// marked. Populated by `render` after sanitization so the map is
     /// based on the cleaned location string.
     pub map: String,
 }
 
-impl From<Balloon> for BalloonOutput {
-    fn from(b: Balloon) -> Self {
+impl BalloonOutput {
+    /// Build the printable view of a balloon. `contest_start` is the
+    /// contest's Unix-epoch start (seconds); when present (and the
+    /// balloon carries a solve time) it yields a contest-relative
+    /// "solved at" string.
+    ///
+    /// `color_overrides` maps a problem letter to a configured color name;
+    /// it is applied to both the current balloon's color *and* every entry
+    /// in the "should already have" list so the names are consistent across
+    /// the whole receipt. Problems absent from the map fall back to the
+    /// color DomJudge reported.
+    fn new(
+        b: Balloon,
+        contest_start: Option<f64>,
+        color_overrides: Option<&std::collections::HashMap<String, String>>,
+    ) -> Self {
         let Balloon {
             problem,
             team,
             location,
             total,
+            time,
             ..
         } = b;
         let location = location.unwrap_or_else(|| "unknown".to_owned());
-        let color = total.get(&problem).map_or("?", |x| &x.color).to_string();
+
+        // Resolve a problem's display color: configured override first,
+        // else DomJudge's reported color, else "?".
+        let resolve_color = |prob: &str, dj_color: Option<&str>| -> String {
+            color_overrides
+                .and_then(|m| m.get(prob))
+                .map(|s| s.as_str())
+                .or(dj_color)
+                .unwrap_or("?")
+                .to_string()
+        };
+
+        let color = resolve_color(&problem, total.get(&problem).map(|x| x.color.as_str()));
+
+        // Earlier solves = everything in `total` except the current
+        // problem. Sort by problem letter for a stable, readable order.
+        let mut prev: Vec<(String, String)> = total
+            .iter()
+            .filter(|(p, _)| **p != problem)
+            .map(|(p, v)| (p.clone(), resolve_color(p, Some(&v.color))))
+            .collect();
+        prev.sort_by(|a, b| a.0.cmp(&b.0));
+        let previous = prev
+            .iter()
+            .map(|(p, color)| format!("  {p} {color}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Contest-relative solve time: balloon epoch minus contest start.
+        let solved = match (time.as_deref().and_then(|t| t.parse::<f64>().ok()), contest_start) {
+            (Some(t), Some(start)) => format_contest_time(t - start),
+            _ => String::new(),
+        };
+
         let total = total.into_keys().collect::<Vec<_>>().join(",");
         BalloonOutput {
             problem,
@@ -61,9 +134,21 @@ impl From<Balloon> for BalloonOutput {
             location,
             color,
             total,
+            previous,
+            solved,
             map: String::new(), // filled in by render()
         }
     }
+}
+
+/// Format a number of seconds-into-the-contest as `H:MM:SS`. Negative
+/// values (a solve clock-skewed before the official start) clamp to 0.
+fn format_contest_time(secs: f64) -> String {
+    let secs = secs.max(0.0) as u64;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h}:{m:02}:{s:02}")
 }
 
 #[derive(Deserialize)]
@@ -74,12 +159,41 @@ struct DomJudge {
     password: String,
 }
 
+/// Optional venue filter. When the list is non-empty, only balloons whose
+/// `location` exactly matches one of the listed venue names are fetched
+/// into the pipeline; everything else is left untouched on DomJudge (still
+/// `todo=true`) so another printer/operator can handle it. An empty list
+/// disables filtering (all balloons pass).
+///
+/// We filter on location (the physical venue), not affiliation: a team's
+/// affiliation is where it's *from*, not where it's *sitting*, and those
+/// diverge at this contest. The printer should serve whoever is in the
+/// room.
+#[derive(Deserialize, Clone, Debug, Default)]
+struct Filter {
+    /// Exact, case-sensitive venue names to keep, e.g.
+    /// `["Karlsruhe Institute of Technology"]`. Empty (or absent) means
+    /// no filtering.
+    #[serde(default)]
+    locations: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Config {
     printer: String,
     format: String,
     domjudge: DomJudge,
+    #[serde(default)]
+    filter: Filter,
     color: Option<std::collections::HashMap<String, String>>,
+    /// Per-team location overrides, keyed by the seat label to print
+    /// (e.g. "A1") with the value being a substring of the team's name
+    /// (e.g. "Vitruvius"). When a balloon's team name contains exactly one
+    /// of these substrings, its printed location is replaced by that seat
+    /// label. Used to map DomJudge's institution-name locations to actual
+    /// venue seats. A team matching zero overrides keeps its DomJudge
+    /// location; a team matching two or more is left unchanged (logged).
+    location: Option<std::collections::HashMap<String, String>>,
     /// Path to the append-only state journal. Defaults to "state.jsonl"
     /// in the current directory if not set.
     #[serde(default = "default_state_path")]
@@ -93,6 +207,35 @@ struct Config {
 
 fn default_state_path() -> String {
     "state.jsonl".to_string()
+}
+
+/// Resolve a location override for `team` from the configured
+/// `seat -> name-substring` map. Returns the seat label to print, or
+/// `None` to keep the balloon's original location.
+///
+/// A team matches an override when its name *contains* the override's
+/// substring. Per operator policy, an override is applied only when it is
+/// unambiguous: if the team name matches two or more configured
+/// substrings we apply none and let the caller log it, so a sloppy config
+/// never silently sends a team to the wrong seat.
+fn resolve_location_override(
+    overrides: &std::collections::HashMap<String, String>,
+    team: &str,
+) -> std::result::Result<Option<String>, Vec<String>> {
+    let mut matches: Vec<&String> = overrides
+        .iter()
+        .filter(|(_seat, substr)| team.contains(substr.as_str()))
+        .map(|(seat, _substr)| seat)
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches.remove(0).clone())),
+        // Ambiguous: hand the conflicting seat labels back for logging.
+        _ => {
+            matches.sort();
+            Err(matches.into_iter().cloned().collect())
+        }
+    }
 }
 
 pub mod prelude {
@@ -110,6 +253,10 @@ use prelude::*;
 enum Command {
     Pause,
     Resume,
+    /// Operator pressed `d`: manually mark the currently-printing balloon
+    /// as done — ack it on DomJudge and drop it without (re)printing.
+    /// Used when the printer is down and the balloon was relayed by hand.
+    MarkDone,
 }
 
 /// Counters surfaced in the TUI status pane.
@@ -222,6 +369,7 @@ fn render(format: &str, b: &BalloonOutput) -> Vec<u8> {
     let (problem_clean, _) = sanitize::sanitize(&b.problem);
     let (color_clean, _) = sanitize::sanitize(&b.color);
     let (total_clean, _) = sanitize::sanitize(&b.total);
+    let (previous_clean, _) = sanitize::sanitize(&b.previous);
 
     if !team_report.is_clean() {
         info!(
@@ -246,6 +394,10 @@ fn render(format: &str, b: &BalloonOutput) -> Vec<u8> {
         problem: problem_clean,
         color: color_clean,
         total: total_clean,
+        previous: previous_clean,
+        // `solved` is a self-generated "H:MM:SS" string — no user bytes,
+        // so it needs no sanitization.
+        solved: b.solved.clone(),
         map: MAP_SENTINEL.to_string(),
     };
 
@@ -388,6 +540,8 @@ fn validate_config(config: &Config) -> Result<()> {
         location: "F3".to_string(),
         color: "red".to_string(),
         total: "A,B".to_string(),
+        previous: "  B blue".to_string(),
+        solved: "2:14:07".to_string(),
         map: MAP_SENTINEL.to_string(),
     };
     let tt = text_placeholder::Template::new(&config.format);
@@ -616,6 +770,12 @@ fn spawn_alert(cmd: String) {
 /// so it lives behind a mutex.
 type SharedRunner = Arc<Mutex<dj::DomJudgeRunner>>;
 
+/// Ids the fetcher currently owns (fetched/recovered but not yet acked).
+/// DomJudge keeps re-serving a balloon until it's acked, so the fetcher
+/// consults this set to avoid re-journaling and re-boarding the same
+/// balloon; the printer removes an id once it is successfully acked.
+type InFlightSet = Arc<Mutex<std::collections::HashSet<usize>>>;
+
 /// Spawn the fetch loop and the print loop. They run as two independent
 /// tasks sharing the `BalloonBoard` and a handoff channel:
 ///
@@ -648,6 +808,9 @@ async fn run_worker(
         &config.domjudge.contest_id,
         &config.domjudge.user,
         &config.domjudge.password,
+        dj::LocationFilter {
+            locations: config.filter.locations.clone(),
+        },
     )
     .await
     {
@@ -665,6 +828,8 @@ async fn run_worker(
     // queued-but-unprinted — acceptable per the recovery policy.
     let (work_tx, work_rx) = mpsc::unbounded_channel::<Balloon>();
 
+    let in_flight: InFlightSet = Arc::new(Mutex::new(std::collections::HashSet::new()));
+
     let fetcher = tokio::spawn(run_fetcher(
         journal.clone(),
         stats.clone(),
@@ -672,6 +837,7 @@ async fn run_worker(
         dj_status.clone(),
         serv.clone(),
         recovered,
+        in_flight.clone(),
         work_tx,
     ));
 
@@ -683,6 +849,7 @@ async fn run_worker(
         printer_status,
         board,
         serv,
+        in_flight,
         work_rx,
         rx,
     ));
@@ -703,6 +870,7 @@ async fn run_fetcher(
     dj_status: Arc<Mutex<board::DomJudgeStatus>>,
     serv: SharedRunner,
     recovered: InFlight,
+    in_flight: InFlightSet,
     work_tx: mpsc::UnboundedSender<Balloon>,
 ) {
     use board::BalloonOutcome;
@@ -716,6 +884,19 @@ async fn run_fetcher(
         .collect();
     backlog.sort_by_key(|b| std::cmp::Reverse(b.balloonid)); // pop() yields smallest first
 
+    // Seed the shared in-flight set with recovered ids so they aren't
+    // re-fetched on top of being reprinted. DomJudge keeps returning a
+    // balloon on every poll until it is printed *and* acked, so without
+    // this guard a balloon that can't be acked yet (e.g. printer offline)
+    // is re-fetched, re-journaled, and re-pushed onto the board's pending
+    // list on every poll cycle — the journal spam and UI flood the
+    // operator saw. The printer removes an id once it is successfully
+    // acked (see `ack_balloon`).
+    {
+        let mut guard = in_flight.lock().await;
+        guard.extend(backlog.iter().map(|b| b.balloonid));
+    }
+
     loop {
         // Recovery backlog drains before new fetches.
         let balloon = if let Some(b) = backlog.pop() {
@@ -725,6 +906,13 @@ async fn run_fetcher(
             match serv.lock().await.get_balloon().await {
                 Ok(Some(b)) => {
                     dj_status.lock().await.mark_success();
+                    // Already own it this run? DomJudge will keep returning
+                    // it until it's acked; don't re-journal or re-board.
+                    // Standalone lock, released before the await below.
+                    if in_flight.lock().await.contains(&b.balloonid) {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
                     b
                 }
                 Ok(None) => {
@@ -745,6 +933,10 @@ async fn run_fetcher(
         };
 
         let id = balloon.balloonid;
+        // Mark owned before the handoff so a later poll can't re-fetch the
+        // same id. Standalone lock, released immediately. (Recovered ids
+        // are already present; inserting again is harmless.)
+        in_flight.lock().await.insert(id);
         // Surface on the board and journal *before* handing off, so a
         // crash sees this balloon as pending and reprints it.
         board.lock().await.fetched(balloon.clone());
@@ -776,6 +968,7 @@ async fn run_printer(
     printer_status: Arc<Mutex<status::PrinterStatus>>,
     board: Arc<Mutex<board::BalloonBoard>>,
     serv: SharedRunner,
+    in_flight: InFlightSet,
     mut work_rx: mpsc::UnboundedReceiver<Balloon>,
     mut rx: mpsc::Receiver<Command>,
 ) {
@@ -792,6 +985,8 @@ async fn run_printer(
                     info!("worker resumed");
                 }
                 Some(Command::Pause) => {}
+                // Nothing is printing while paused, so mark-done is a no-op.
+                Some(Command::MarkDone) => {}
                 None => return, // operator quit
             }
         }
@@ -802,6 +997,8 @@ async fn run_printer(
                 match msg {
                     Some(Command::Pause) => { pause = true; info!("worker paused"); }
                     Some(Command::Resume) => {}
+                    // No balloon is printing yet, so mark-done is a no-op.
+                    Some(Command::MarkDone) => {}
                     None => return, // operator quit
                 }
                 continue;
@@ -816,9 +1013,26 @@ async fn run_printer(
 
         let id = balloon.balloonid;
 
-        let mut output: BalloonOutput = balloon.clone().into();
-        if let Some(c) = config.color.as_ref().and_then(|m| m.get(&output.problem)) {
-            output.color = c.clone();
+        let contest_start = serv.lock().await.contest_start();
+        // Color overrides apply to the current balloon *and* the "should
+        // already have" list, resolved inside `new`.
+        let mut output: BalloonOutput =
+            BalloonOutput::new(balloon.clone(), contest_start, config.color.as_ref());
+        // Override the printed location from the team-name map, when the
+        // team matches exactly one configured substring. No match keeps the
+        // DomJudge-reported location; an ambiguous match is left unchanged
+        // and logged so the operator can fix the config.
+        if let Some(overrides) = config.location.as_ref() {
+            match resolve_location_override(overrides, &output.team) {
+                Ok(Some(seat)) => output.location = seat,
+                Ok(None) => {}
+                Err(seats) => warn!(
+                    balloon_id = id,
+                    team = %output.team,
+                    seats = %seats.join(", "),
+                    "team matches multiple location overrides; keeping original location"
+                ),
+            }
         }
         let bytes = render(&config.format, &output);
 
@@ -831,8 +1045,28 @@ async fn run_printer(
             }
         }
 
-        // Pre-print gate: block until the printer reports clean status.
-        wait_for_clean(&printer, &printer_status, &config.printer, id, None).await;
+        // Pre-print gate: block until the printer reports clean status,
+        // but stay responsive to operator commands.
+        match wait_for_clean(&printer, &printer_status, &config.printer, id, None, &mut rx).await {
+            WaitResult::Clean => {}
+            WaitResult::MarkDone => {
+                // Operator relayed this balloon by hand while the printer
+                // was down: ack it without printing and mark it distinctly.
+                info!(balloon_id = id, "operator manually marked done (no print)");
+                ack_balloon(&serv, &journal, &stats, &board, &in_flight, id, BalloonOutcome::ManualAck).await;
+                continue;
+            }
+            WaitResult::Paused => {
+                // Put the balloon back so it isn't lost, then enter pause.
+                board.lock().await.requeue_printing();
+                pause = true;
+                info!("worker paused");
+                continue;
+            }
+            // No timeout was set for the pre-print gate, so TimedOut here
+            // only happens on channel close (operator quit).
+            WaitResult::TimedOut => return,
+        }
 
         // Print with unbounded patience. `ensure_printer_open` materializes
         // the fd (blocking until a printer is present) so this works even
@@ -852,72 +1086,121 @@ async fn run_printer(
 
         // Post-print verification with a 60s budget; defer the ack if the
         // printer stays dirty (balloon reprints on restart).
-        let post_clean = wait_for_clean(
+        match wait_for_clean(
             &printer,
             &printer_status,
             &config.printer,
             id,
             Some(Duration::from_secs(60)),
+            &mut rx,
         )
-        .await;
-        if !post_clean {
-            let label = printer_status.lock().await.label().to_string();
-            warn!(
-                balloon_id = id,
-                state = %label,
-                "post-print status still dirty after 60s; deferring ack (will reprint on restart)"
-            );
-            stats.lock().await.last_error = Some(format!("post-print: {}", label));
-            board
-                .lock()
-                .await
-                .outcome(id, BalloonOutcome::DeferredAck(label));
-            continue;
+        .await
+        {
+            WaitResult::Clean => {}
+            WaitResult::MarkDone => {
+                // Already printed; operator just confirms done — ack it.
+                ack_balloon(&serv, &journal, &stats, &board, &in_flight, id, BalloonOutcome::ManualAck).await;
+                continue;
+            }
+            WaitResult::TimedOut | WaitResult::Paused => {
+                let label = printer_status.lock().await.label().to_string();
+                warn!(
+                    balloon_id = id,
+                    state = %label,
+                    "post-print status still dirty after 60s; deferring ack (will reprint on restart)"
+                );
+                stats.lock().await.last_error = Some(format!("post-print: {}", label));
+                board
+                    .lock()
+                    .await
+                    .outcome(id, BalloonOutcome::DeferredAck(label));
+                continue;
+            }
         }
 
-        // Ack DomJudge, retrying transient failures aggressively.
-        let mut ack_attempts = 0u32;
-        loop {
-            ack_attempts += 1;
-            let ack = serv.lock().await.done_balloon(id).await;
-            match ack {
-                Ok(()) => {
-                    let _ = journal.lock().await.acked(id).await;
-                    board.lock().await.outcome(id, BalloonOutcome::Acked);
-                    break;
-                }
-                Err(e) if ack_attempts < 5 => {
-                    warn!(error = %e, attempt = ack_attempts, balloon_id = id, "ack failed; retrying");
-                    stats.lock().await.retries += 1;
-                    tokio::time::sleep(Duration::from_secs(1 << ack_attempts)).await;
-                }
-                Err(e) => {
-                    error!(error = %e, balloon_id = id, "ack failed after retries; will reprint on next restart");
-                    stats.lock().await.last_error = Some(format!("ack: {}", e));
-                    board
-                        .lock()
-                        .await
-                        .outcome(id, BalloonOutcome::DeferredAck(format!("ack: {}", e)));
-                    break;
-                }
+        // Normal ack path.
+        ack_balloon(&serv, &journal, &stats, &board, &in_flight, id, BalloonOutcome::Acked).await;
+    }
+}
+
+/// Ack a balloon on DomJudge (retrying transient failures), journal it as
+/// `Acked`, and record `success_outcome` on the board. On persistent
+/// failure, records a `DeferredAck` instead so it reprints on restart.
+/// Shared by the normal post-print path and the manual mark-done path.
+async fn ack_balloon(
+    serv: &SharedRunner,
+    journal: &Arc<Mutex<Journal>>,
+    stats: &Arc<Mutex<Stats>>,
+    board: &Arc<Mutex<board::BalloonBoard>>,
+    in_flight: &InFlightSet,
+    id: usize,
+    success_outcome: board::BalloonOutcome,
+) {
+    use board::BalloonOutcome;
+    let mut ack_attempts = 0u32;
+    loop {
+        ack_attempts += 1;
+        let ack = serv.lock().await.done_balloon(id).await;
+        match ack {
+            Ok(()) => {
+                let _ = journal.lock().await.acked(id).await;
+                board.lock().await.outcome(id, success_outcome);
+                // Terminal: drop from the in-flight guard so a future
+                // re-issue of this id (should DomJudge ever resurface it)
+                // is treated as fresh work. A failed ack below deliberately
+                // keeps the id, so it reprints on restart rather than being
+                // re-fetched as a duplicate. Standalone lock.
+                in_flight.lock().await.remove(&id);
+                break;
+            }
+            Err(e) if ack_attempts < 5 => {
+                warn!(error = %e, attempt = ack_attempts, balloon_id = id, "ack failed; retrying");
+                stats.lock().await.retries += 1;
+                tokio::time::sleep(Duration::from_secs(1 << ack_attempts)).await;
+            }
+            Err(e) => {
+                error!(error = %e, balloon_id = id, "ack failed after retries; will reprint on next restart");
+                stats.lock().await.last_error = Some(format!("ack: {}", e));
+                board
+                    .lock()
+                    .await
+                    .outcome(id, BalloonOutcome::DeferredAck(format!("ack: {}", e)));
+                break;
             }
         }
     }
 }
 
-/// Poll the printer status until it's clean, with optional timeout.
-/// `max_wait`: `None` means wait forever; `Some(d)` returns `false` if
-/// status doesn't clear within `d`. Reopens the fd after 3 consecutive
-/// unreachable polls to handle USB re-enumeration.
+/// Outcome of waiting for the printer to be ready.
+enum WaitResult {
+    /// Printer reported a clean status.
+    Clean,
+    /// `max_wait` elapsed without a clean status.
+    TimedOut,
+    /// The operator pressed `d` (manual mark-done) during the wait; the
+    /// caller should ack the balloon without printing it.
+    MarkDone,
+    /// The operator paused during the wait; the caller should defer the
+    /// balloon back and enter the paused state.
+    Paused,
+}
+
+/// Poll the printer status until it's clean, while staying responsive to
+/// operator commands arriving on `rx`. `max_wait`: `None` waits forever;
+/// `Some(d)` yields `TimedOut` after `d`. Reopens the fd after 3
+/// consecutive unreachable polls to handle USB re-enumeration.
 ///
-/// Returns `true` on a clean status; `false` on timeout.
+/// Selecting on `rx` here is what makes the manual mark-done keybind work
+/// even while the print loop is otherwise blocked waiting for a dead
+/// printer — the whole point of the feature.
 async fn wait_for_clean(
     printer: &PrinterSlot,
     shared: &Arc<Mutex<status::PrinterStatus>>,
     path: &str,
     balloon_id: usize,
     max_wait: Option<Duration>,
-) -> bool {
+    rx: &mut mpsc::Receiver<Command>,
+) -> WaitResult {
     const REOPEN_AFTER: u32 = 3;
     let start = std::time::Instant::now();
     let mut consecutive_unreachable: u32 = 0;
@@ -925,12 +1208,22 @@ async fn wait_for_clean(
 
     loop {
         let s = {
-            // Materialize the fd if needed, then poll. Blocking-open here
-            // is fine: this is the pre/post-print gate, which already
-            // intends to wait for a working printer.
-            let mut guard = ensure_printer_open(printer, path).await;
-            let p = guard.as_mut().expect("ensure_printer_open guarantees Some");
-            status::poll(p).await
+            // Try to open the fd *without* blocking: if we block forever in
+            // `open_printer_with_retry` here, we'd never reach the command
+            // `select!` below and the operator's keybinds (pause, manual
+            // mark-done, quit) would be dead while the printer is absent.
+            // A non-retrying open + "unreachable" status keeps us looping
+            // through the responsive select each second instead.
+            let mut guard = printer.lock().await;
+            if guard.is_none() {
+                if let Some(stream) = try_open_printer(path).await {
+                    *guard = Some(stream);
+                }
+            }
+            match guard.as_mut() {
+                Some(p) => status::poll(p).await,
+                None => status::PrinterStatus::unknown(),
+            }
         };
         *shared.lock().await = s.clone();
 
@@ -938,7 +1231,7 @@ async fn wait_for_clean(
             if announced_wait {
                 info!(balloon_id, "printer ready; resuming");
             }
-            return true;
+            return WaitResult::Clean;
         }
 
         if !announced_wait {
@@ -966,10 +1259,139 @@ async fn wait_for_clean(
 
         if let Some(limit) = max_wait {
             if start.elapsed() >= limit {
-                return false;
+                return WaitResult::TimedOut;
             }
         }
 
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Sleep one poll interval, but wake early for operator commands.
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            msg = rx.recv() => match msg {
+                Some(Command::MarkDone) => return WaitResult::MarkDone,
+                Some(Command::Pause) => return WaitResult::Paused,
+                // Resume while not paused is a no-op; keep waiting.
+                Some(Command::Resume) => {}
+                // Channel closed (operator quit): treat as timeout so the
+                // caller unwinds and the loop exits.
+                None => return WaitResult::TimedOut,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Balloon, BalloonOutput, TotalValue, resolve_location_override};
+    use std::collections::HashMap;
+
+    fn color_map() -> HashMap<String, String> {
+        [("A", "Apfelsine"), ("B", "Burgunder"), ("L", "Löwenzahngelb")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn total(entries: &[(&str, &str)]) -> HashMap<String, TotalValue> {
+        entries
+            .iter()
+            .map(|(p, c)| {
+                (
+                    p.to_string(),
+                    TotalValue {
+                        color: c.to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn balloon(problem: &str, total: HashMap<String, TotalValue>) -> Balloon {
+        Balloon {
+            problem: problem.to_string(),
+            team: "t1: Example".to_string(),
+            location: Some("Karlsruhe Institute of Technology".to_string()),
+            affiliation: Some("KIT".to_string()),
+            affiliationid: Some(5),
+            total,
+            balloonid: 1,
+            time: None,
+        }
+    }
+
+    #[test]
+    fn color_override_applies_to_current_and_previous() {
+        // Current problem L (solved), with earlier solves A and B.
+        let b = balloon(
+            "L",
+            total(&[("L", "yellow"), ("A", "orange"), ("B", "darkred")]),
+        );
+        let out = BalloonOutput::new(b, None, Some(&color_map()));
+        // Current color overridden.
+        assert_eq!(out.color, "Löwenzahngelb");
+        // Previous list uses overrides too, sorted by letter.
+        assert_eq!(out.previous, "  A Apfelsine\n  B Burgunder");
+    }
+
+    #[test]
+    fn previous_falls_back_to_domjudge_color_when_unmapped() {
+        // Problem Z has no override; its DomJudge color must survive.
+        let b = balloon("L", total(&[("L", "yellow"), ("Z", "teal")]));
+        let out = BalloonOutput::new(b, None, Some(&color_map()));
+        assert_eq!(out.previous, "  Z teal");
+    }
+
+    #[test]
+    fn no_override_map_keeps_domjudge_colors_everywhere() {
+        let b = balloon("L", total(&[("L", "yellow"), ("A", "orange")]));
+        let out = BalloonOutput::new(b, None, None);
+        assert_eq!(out.color, "yellow");
+        assert_eq!(out.previous, "  A orange");
+    }
+
+    fn overrides() -> HashMap<String, String> {
+        // A representative slice of the real KIT seating config.
+        [
+            ("A1", "Vitruvius"),
+            ("A2", "It is never"),
+            ("B4", "Where's my"),
+            ("C4", "TIꓘKIT"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    #[test]
+    fn unique_substring_resolves_to_seat() {
+        let o = overrides();
+        // Real DomJudge names carry a "t1167: " prefix; the substring still
+        // matches inside the full name.
+        assert_eq!(
+            resolve_location_override(&o, "t1167: Vitruvius").unwrap(),
+            Some("A1".to_string())
+        );
+        assert_eq!(
+            resolve_location_override(&o, "t1147: TIꓘKIT").unwrap(),
+            Some("C4".to_string())
+        );
+    }
+
+    #[test]
+    fn no_match_keeps_original_location() {
+        let o = overrides();
+        assert_eq!(
+            resolve_location_override(&o, "t999: Some Other Team").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn ambiguous_match_is_rejected_with_seats() {
+        let mut o = overrides();
+        // Two overrides whose substrings both occur in one team name.
+        o.insert("Z1".to_string(), "Team".to_string());
+        o.insert("Z2".to_string(), "Awesome".to_string());
+        let err = resolve_location_override(&o, "Team Awesome").unwrap_err();
+        assert_eq!(err, vec!["Z1".to_string(), "Z2".to_string()]);
     }
 }

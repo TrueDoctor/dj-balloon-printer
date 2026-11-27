@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
 
 use crate::Balloon;
-use crate::board::DjHealth;
+use crate::board::{BalloonOutcome, DjHealth};
 use crate::status::PrinterStatus;
 use crate::tui::log_layer::LogLine;
 use crate::tui::snapshot::{DjSnapshot, FrameSnapshot};
@@ -60,9 +60,17 @@ fn truncate(s: &str, max: usize) -> String {
 ///   `  TeamName        ✓` (team, state icon)
 ///   `  ↳ paper out`       (reason line — only for non-Acked outcomes)
 ///
-/// `reason` is `Some` only in the done column for deferred/failed cards;
-/// pending/printing pass `None`.
-fn balloon_item(b: &Balloon, icon: &str, reason: Option<&str>, width: usize) -> ListItem<'static> {
+/// `reason` is `Some` only in the done column for deferred/failed/manual
+/// cards; pending/printing pass `None`. `accent` colors the state icon
+/// and the reason line so different outcomes are distinguishable at a
+/// glance (e.g. magenta for a manual mark-done).
+fn balloon_item(
+    b: &Balloon,
+    icon: &str,
+    reason: Option<&str>,
+    accent: Color,
+    width: usize,
+) -> ListItem<'static> {
     let color_name = color_of(b);
     let dot_style = Style::default().fg(balloon_color(&color_name));
     let loc = b.location.clone().unwrap_or_else(|| "??".to_string());
@@ -83,17 +91,33 @@ fn balloon_item(b: &Balloon, icon: &str, reason: Option<&str>, width: usize) -> 
     let body = Line::from(vec![
         Span::raw("  "),
         Span::styled(team, Style::default().fg(Color::Gray)),
-        Span::raw(format!(" {icon}")),
+        Span::styled(
+            format!(" {icon}"),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
     ]);
 
     let mut lines = vec![header, body];
     if let Some(reason) = reason {
         lines.push(Line::from(Span::styled(
             format!("  ↳ {}", truncate(reason, width.saturating_sub(4).max(4))),
-            Style::default().fg(Color::Red),
+            Style::default().fg(accent),
         )));
     }
     ListItem::new(lines)
+}
+
+/// Accent color for a finished balloon's card, picked so the four
+/// outcomes are unmistakable — in particular a manual mark-done is
+/// magenta, clearly different from a normal green ack, so an accidental
+/// `d` press stands out.
+fn outcome_accent(outcome: &BalloonOutcome) -> Color {
+    match outcome {
+        BalloonOutcome::Acked => Color::Green,
+        BalloonOutcome::ManualAck => Color::Magenta,
+        BalloonOutcome::DeferredAck(_) => Color::Yellow,
+        BalloonOutcome::Failed(_) => Color::Red,
+    }
 }
 
 /// Render the three balloon columns (pending / printing / done).
@@ -119,7 +143,7 @@ pub fn balloons(f: &mut Frame, area: Rect, snap: &FrameSnapshot) {
     let pending_items: Vec<ListItem> = snap
         .pending
         .iter()
-        .map(|b| balloon_item(b, "·", None, col_w))
+        .map(|b| balloon_item(b, "·", None, Color::DarkGray, col_w))
         .collect();
     let pending = List::new(pending_items).block(
         Block::default()
@@ -132,7 +156,7 @@ pub fn balloons(f: &mut Frame, area: Rect, snap: &FrameSnapshot) {
     let printing_items: Vec<ListItem> = snap
         .printing
         .iter()
-        .map(|b| balloon_item(b, "»", None, col_w))
+        .map(|b| balloon_item(b, "»", None, Color::Cyan, col_w))
         .collect();
     let printing = List::new(printing_items).block(
         Block::default()
@@ -145,7 +169,7 @@ pub fn balloons(f: &mut Frame, area: Rect, snap: &FrameSnapshot) {
     let done_items: Vec<ListItem> = snap
         .recent
         .iter()
-        .map(|(b, outcome)| balloon_item(b, outcome.icon(), outcome.reason(), col_w))
+        .map(|(b, outcome)| balloon_item(b, outcome.icon(), outcome.reason(), outcome_accent(outcome), col_w))
         .collect();
     let done = List::new(done_items).block(
         Block::default()
@@ -343,15 +367,15 @@ pub fn footer(f: &mut Frame, area: Rect, paused: bool) {
     };
     let line = Line::from(vec![
         pause_hint,
-        Span::raw("  [q] quit  [?] help"),
+        Span::raw("  [d] mark done  [q] quit  [?] help"),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
 
 /// Centered help overlay, drawn last so it sits on top.
 pub fn help_overlay(f: &mut Frame, full: Rect) {
-    let w = 40u16.min(full.width.saturating_sub(4));
-    let h = 9u16.min(full.height.saturating_sub(2));
+    let w = 46u16.min(full.width.saturating_sub(4));
+    let h = 11u16.min(full.height.saturating_sub(2));
     let x = full.x + (full.width.saturating_sub(w)) / 2;
     let y = full.y + (full.height.saturating_sub(h)) / 2;
     let area = Rect::new(x, y, w, h);
@@ -363,6 +387,7 @@ pub fn help_overlay(f: &mut Frame, full: Rect) {
         )),
         Line::from("  p   pause the worker"),
         Line::from("  r   resume the worker"),
+        Line::from("  d   mark current balloon done (no reprint)"),
         Line::from("  q   quit (graceful)"),
         Line::from("  ?   toggle this help"),
         Line::from(""),

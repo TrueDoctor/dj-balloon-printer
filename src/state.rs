@@ -207,8 +207,11 @@ mod tests {
             problem: "A".to_string(),
             team: team.to_string(),
             location: Some("Hall 1".to_string()),
+            affiliation: None,
+            affiliationid: None,
             total: HashMap::new(),
             balloonid: id,
+            time: None,
         }
     }
 
