@@ -16,6 +16,24 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{error, info, warn};
 
+/// Deserialize an optional id that may arrive as either a JSON string or
+/// a JSON integer, normalizing to a string.
+fn de_string_or_int<'de, D>(d: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Str(String),
+        Int(i64),
+    }
+    Ok(Option::<Id>::deserialize(d)?.map(|id| match id {
+        Id::Str(s) => s,
+        Id::Int(n) => n.to_string(),
+    }))
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalValue {
     pub color: String,
@@ -31,10 +49,12 @@ pub struct Balloon {
     /// optional affiliation filter to restrict printing to one institution.
     #[serde(default)]
     pub affiliation: Option<String>,
-    /// Stable numeric id of the affiliation. Preferred filter key since it
-    /// is immune to spelling/encoding variation in the name string.
-    #[serde(default)]
-    pub affiliationid: Option<i64>,
+    /// Stable id of the affiliation. Preferred filter key since it is
+    /// immune to spelling/encoding variation in the name string. DomJudge
+    /// sends it as a string (`"2664"`), but older journal entries stored
+    /// it as an integer, so both are accepted.
+    #[serde(default, deserialize_with = "de_string_or_int")]
+    pub affiliationid: Option<String>,
     pub total: std::collections::HashMap<String, TotalValue>,
     pub balloonid: usize,
     /// Solve time as a Unix epoch timestamp string (seconds, with a
@@ -1311,7 +1331,7 @@ mod tests {
             team: "t1: Example".to_string(),
             location: Some("Karlsruhe Institute of Technology".to_string()),
             affiliation: Some("KIT".to_string()),
-            affiliationid: Some(5),
+            affiliationid: Some("5".to_string()),
             total,
             balloonid: 1,
             time: None,
