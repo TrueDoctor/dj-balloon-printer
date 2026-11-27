@@ -25,15 +25,15 @@
 //! # Rendered grid (7 lines including header)
 //!
 //!    A  B C  D E  F G  H I  J K  L M  N O    <- header
-//! =>   ║    ║    ║    ║    ║    ║    ║       <- A0/A1, B0/B1..O0/O1
+//!      ║    ║    ║    ║    ║    ║    ║       <- A0/A1, B0/B1..O0/O1
 //!      ║    ║    ║    ║    ║    ║    ║       <- A2/A3, B2/B3..O2/O3
 //!      ║    ║    ║    ║    ║    ║    ║       <- A4/A5, B4/B5..O4/O5
 //!      ║░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░       <- A6/A7, corridor for B-O
 //!      ║    ║    ║    ║    ║    ║    ║       <- A8/A9, B6/B7..O6/O7
-//!    ╔═╝    ║    ║    ║    ║    ║    ║       <- L-bend under A, B8/B9..O8/O9
+//!    ╔═╝    ║    ║    ║    ║    ║    ║  <=   <- L-bend under A, B8/B9..O8/O9
 //!
-//! "=>" in the first body line's margin indicates the runners' entry
-//! direction. Markers are 2-wide half-blocks (▀ upper, ▄ lower).
+//! "<=" at the right end of the bottom line indicates the runners' entry
+//! direction (from the bottom right, heading left). Markers are 2-wide half-blocks (▀ upper, ▄ lower).
 //! Unparseable or out-of-range locations render a blank map.
 
 // PC850 byte values.
@@ -172,7 +172,7 @@ fn write_corridor(out: &mut Vec<u8>, margin: &[u8; 3], a_cell: Cell) {
     out.push(b'\n');
 }
 
-fn write_bottom(out: &mut Vec<u8>, margin: &[u8; 3], bo_cells: &[Cell; 14]) {
+fn write_bottom(out: &mut Vec<u8>, margin: &[u8; 3], bo_cells: &[Cell; 14], suffix: &[u8]) {
     out.extend_from_slice(margin);
     // L-bend under column A: floor extends from the door (off-map left)
     // under A's two cells (╔═) and turns up into the A|BC aisle (╝).
@@ -185,8 +185,13 @@ fn write_bottom(out: &mut Vec<u8>, margin: &[u8; 3], bo_cells: &[Cell; 14]) {
             out.push(DBL_VERT);
         }
     }
+    out.extend_from_slice(suffix);
     out.push(b'\n');
 }
+
+/// Entry arrow appended to the right end of the bottom line, pointing
+/// left into the hall.
+const ENTRY_ARROW: &[u8] = b" <=";
 
 /// Render the venue map with a marker at `location` (e.g. "F3", "A0").
 /// Unparseable or out-of-range locations produce a blank map (still
@@ -210,10 +215,10 @@ pub fn render(location: &str) -> Vec<u8> {
                 }
             }
         }
-        let margin: &[u8; 3] = if line == 0 { b"=> " } else { b"   " };
+        let margin = b"   ";
         match line {
             3 => write_corridor(&mut out, margin, a_cell),
-            5 => write_bottom(&mut out, margin, &bo_cells),
+            5 => write_bottom(&mut out, margin, &bo_cells, ENTRY_ARROW),
             _ => write_body(&mut out, margin, a_cell, &bo_cells),
         }
     }
@@ -300,12 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn entry_arrow_in_first_body_line() {
+    fn entry_arrow_at_end_of_bottom_line() {
         let map = render("");
-        // The "=> " arrow should appear at the start of body line 0,
-        // i.e. just after the header newline.
-        let header_end = map.iter().position(|&b| b == b'\n').unwrap();
-        let body_start = &map[header_end + 1..header_end + 4];
-        assert_eq!(body_start, b"=> ");
+        // The " <=" arrow should close out the bottom line, and appear
+        // nowhere else.
+        let lines: Vec<&[u8]> = map.split(|&b| b == b'\n').collect();
+        let bottom = lines.iter().rev().find(|l| !l.is_empty()).unwrap();
+        assert!(bottom.ends_with(ENTRY_ARROW));
+        assert_eq!(count_byte(&map, b'<'), 1);
+        assert_eq!(count_byte(&map, b'>'), 0);
     }
 }
