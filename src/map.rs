@@ -24,13 +24,13 @@
 //!
 //! # Rendered grid (7 lines including header)
 //!
-//!    A  B C  D E  F G  H I  J K  L M  N O    <- header
-//!      ║    ║    ║    ║    ║    ║    ║       <- A0/A1, B0/B1..O0/O1
-//!      ║    ║    ║    ║    ║    ║    ║       <- A2/A3, B2/B3..O2/O3
-//!      ║    ║    ║    ║    ║    ║    ║       <- A4/A5, B4/B5..O4/O5
-//!      ║░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░       <- A6/A7, corridor for B-O
-//!      ║    ║    ║    ║    ║    ║    ║       <- A8/A9, B6/B7..O6/O7
-//!    ╔═╝    ║    ║    ║    ║    ║    ║  <=   <- L-bend under A, B8/B9..O8/O9
+//!  A  B C  D E  F G  H I  J K  L M  N O    <- header
+//!    ║    ║    ║    ║    ║    ║    ║       <- A0/A1, B0/B1..O0/O1
+//!    ║    ║    ║    ║    ║    ║    ║       <- A2/A3, B2/B3..O2/O3
+//!    ║    ║    ║    ║    ║    ║    ║       <- A4/A5, B4/B5..O4/O5
+//!    ║░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░       <- A6/A7, corridor for B-O
+//!    ║    ║    ║    ║    ║    ║    ║       <- A8/A9, B6/B7..O6/O7
+//!  ╔═╝    ║    ║    ║    ║    ║    ║  <=   <- L-bend under A, B8/B9..O8/O9
 //!
 //! "<=" at the right end of the bottom line indicates the runners' entry
 //! direction (from the bottom right, heading left). Markers are 2-wide half-blocks (▀ upper, ▄ lower).
@@ -128,8 +128,13 @@ fn locate(col: usize, row: u8) -> Option<(usize, Cell)> {
     }
 }
 
+/// Left margin shared by the header and every body line, so the column
+/// letters stay aligned with the grid. Kept at 1 char so the bottom line
+/// plus the entry arrow fits the receipt width without wrapping.
+const MARGIN: &[u8] = b" ";
+
 fn write_header(out: &mut Vec<u8>) {
-    out.extend_from_slice(b"   "); // 3-char margin
+    out.extend_from_slice(MARGIN);
     for c in 0..COLS {
         let letter = b'A' + c as u8;
         out.push(letter);
@@ -142,8 +147,8 @@ fn write_header(out: &mut Vec<u8>) {
     out.push(b'\n');
 }
 
-fn write_body(out: &mut Vec<u8>, margin: &[u8; 3], a_cell: Cell, bo_cells: &[Cell; 14]) {
-    out.extend_from_slice(margin);
+fn write_body(out: &mut Vec<u8>, a_cell: Cell, bo_cells: &[Cell; 14]) {
+    out.extend_from_slice(MARGIN);
     let a = cell_byte(a_cell);
     out.extend_from_slice(&[a, a]);
     out.push(DBL_VERT);
@@ -158,8 +163,8 @@ fn write_body(out: &mut Vec<u8>, margin: &[u8; 3], a_cell: Cell, bo_cells: &[Cel
     out.push(b'\n');
 }
 
-fn write_corridor(out: &mut Vec<u8>, margin: &[u8; 3], a_cell: Cell) {
-    out.extend_from_slice(margin);
+fn write_corridor(out: &mut Vec<u8>, a_cell: Cell) {
+    out.extend_from_slice(MARGIN);
     let a = cell_byte(a_cell);
     out.extend_from_slice(&[a, a]);
     out.push(DBL_VERT);
@@ -172,8 +177,8 @@ fn write_corridor(out: &mut Vec<u8>, margin: &[u8; 3], a_cell: Cell) {
     out.push(b'\n');
 }
 
-fn write_bottom(out: &mut Vec<u8>, margin: &[u8; 3], bo_cells: &[Cell; 14], suffix: &[u8]) {
-    out.extend_from_slice(margin);
+fn write_bottom(out: &mut Vec<u8>, bo_cells: &[Cell; 14], suffix: &[u8]) {
+    out.extend_from_slice(MARGIN);
     // L-bend under column A: floor extends from the door (off-map left)
     // under A's two cells (╔═) and turns up into the A|BC aisle (╝).
     out.extend_from_slice(&[DBL_TL, DBL_HORIZ, DBL_BR]);
@@ -197,7 +202,8 @@ const ENTRY_ARROW: &[u8] = b" <=";
 /// Unparseable or out-of-range locations produce a blank map (still
 /// useful as a venue orientation cue).
 pub fn render(location: &str) -> Vec<u8> {
-    let marker = parse(location).and_then(|(col, row)| locate(col, row).map(|(line, half)| (col, line, half)));
+    let marker = parse(location)
+        .and_then(|(col, row)| locate(col, row).map(|(line, half)| (col, line, half)));
 
     let mut out = Vec::with_capacity(7 * 40);
     write_header(&mut out);
@@ -215,11 +221,10 @@ pub fn render(location: &str) -> Vec<u8> {
                 }
             }
         }
-        let margin = b"   ";
         match line {
-            3 => write_corridor(&mut out, margin, a_cell),
-            5 => write_bottom(&mut out, margin, &bo_cells, ENTRY_ARROW),
-            _ => write_body(&mut out, margin, a_cell, &bo_cells),
+            3 => write_corridor(&mut out, a_cell),
+            5 => write_bottom(&mut out, &bo_cells, ENTRY_ARROW),
+            _ => write_body(&mut out, a_cell, &bo_cells),
         }
     }
 

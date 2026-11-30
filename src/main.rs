@@ -37,6 +37,27 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalValue {
     pub color: String,
+    /// DomJudge's hex color for the problem, e.g. "#a1cdeb". Used by the
+    /// TUI to draw the color dot when no config override applies. Absent
+    /// in older journal entries.
+    #[serde(default)]
+    pub rgb: Option<String>,
+}
+
+/// Resolve a problem's display color name: configured override first,
+/// else DomJudge's reported color, else "?". Shared by the receipt and
+/// the TUI so both always show the same name.
+pub fn resolve_color(
+    color_overrides: Option<&std::collections::HashMap<String, String>>,
+    problem: &str,
+    dj_color: Option<&str>,
+) -> String {
+    color_overrides
+        .and_then(|m| m.get(problem))
+        .map(|s| s.as_str())
+        .or(dj_color)
+        .unwrap_or("?")
+        .to_string()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -114,16 +135,8 @@ impl BalloonOutput {
         } = b;
         let location = location.unwrap_or_else(|| "unknown".to_owned());
 
-        // Resolve a problem's display color: configured override first,
-        // else DomJudge's reported color, else "?".
-        let resolve_color = |prob: &str, dj_color: Option<&str>| -> String {
-            color_overrides
-                .and_then(|m| m.get(prob))
-                .map(|s| s.as_str())
-                .or(dj_color)
-                .unwrap_or("?")
-                .to_string()
-        };
+        let resolve_color =
+            |prob: &str, dj_color: Option<&str>| resolve_color(color_overrides, prob, dj_color);
 
         let color = resolve_color(&problem, total.get(&problem).map(|x| x.color.as_str()));
 
@@ -633,6 +646,7 @@ async fn main() {
     let (exit_tx, exit_rx) = oneshot::channel::<()>();
 
     let worker_config = Arc::new(config);
+    let tui_colors = worker_config.color.clone().unwrap_or_default();
 
     // Background status poller.
     let poll_printer = printer.clone();
@@ -666,7 +680,7 @@ async fn main() {
         let _ = exit_tx.send(());
     });
 
-    tui::run(tx, stats, printer_status, board, dj_status, log_buffer).await;
+    tui::run(tx, stats, printer_status, board, dj_status, log_buffer, tui_colors).await;
 
     // The operator pressed `q`: `tui::run` has returned and dropped the
     // command sender. Give the worker a brief window to notice the
@@ -1319,6 +1333,7 @@ mod tests {
                     p.to_string(),
                     TotalValue {
                         color: c.to_string(),
+                        rgb: None,
                     },
                 )
             })

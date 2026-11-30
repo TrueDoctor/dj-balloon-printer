@@ -15,6 +15,7 @@ mod widgets;
 
 pub use log_layer::{LogBuffer, TuiLogLayer};
 
+use std::collections::HashMap;
 use std::io::{self, Stdout};
 use std::sync::Arc;
 
@@ -93,6 +94,7 @@ pub async fn run(
     board: Arc<Mutex<BalloonBoard>>,
     dj_status: Arc<Mutex<DomJudgeStatus>>,
     logs: LogBuffer,
+    colors: HashMap<String, String>,
 ) {
     install_panic_hook();
     let mut guard = match TerminalGuard::enter() {
@@ -117,7 +119,7 @@ pub async fn run(
     while !ui.should_quit {
         tokio::select! {
             _ = tick.tick() => {
-                draw(&mut guard.terminal, &stats, &printer_status, &board, &dj_status, &logs, &ui).await;
+                draw(&mut guard.terminal, &stats, &printer_status, &board, &dj_status, &logs, &colors, &ui).await;
             }
             maybe_event = events.next() => {
                 match maybe_event {
@@ -181,6 +183,7 @@ async fn draw(
     board: &Arc<Mutex<BalloonBoard>>,
     dj_status: &Arc<Mutex<DomJudgeStatus>>,
     logs: &LogBuffer,
+    colors: &HashMap<String, String>,
     ui: &UiState,
 ) {
     // --- snapshot phase: one lock each, copy out, release ---
@@ -232,7 +235,7 @@ async fn draw(
         widgets::printer_pane(f, status_cols[0], &frame);
         widgets::domjudge_pane(f, status_cols[1], &dj);
 
-        widgets::balloons(f, rows[2], &frame);
+        widgets::balloons(f, rows[2], &frame, colors);
         widgets::log_pane(f, rows[3], &log_lines);
         widgets::footer(f, rows[4], frame.paused);
 
