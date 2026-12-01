@@ -24,11 +24,11 @@ in the NWERC 2026 at KIT
 \u001dVB\u0003"""
 
 #[filter]
-# Only print balloons whose team affiliation is in this list (exact,
-# case-sensitive). KIT teams appear under two affiliation names: "KIT"
-# and "B". Leave empty (or remove the section) to print all balloons.
-# Non-matching balloons are left as todo on DomJudge, never acked.
-#affiliations = ["KIT", "B"]
+# Only print balloons whose team location is in this list (exact,
+# case-sensitive). Leave empty (or remove the section) to print all
+# balloons. Non-matching balloons are left as todo on DomJudge, never
+# acked.
+#locations = ["Karlsruhe Institute of Technology"]
 
 [domjudge]
 # The trailing "/" is necessary.
