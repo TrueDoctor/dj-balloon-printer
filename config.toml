@@ -16,21 +16,43 @@ format="""
 {{team}}
 at \u001b!\u0010\u001b\u000e{{location}}\u001b!\u0000\u001b\u0014 for \u001b!\u0010\u001b\u000e{{problem}}\u001b!\u0000\u001b\u0014
 (color: {{color}})
+solved at {{solved}}
 {{map}}
+Should already have:
+{{previous}}
 in the NWERC 2026 at KIT
 \u001dVB\u0003"""
 
+#[filter]
+# Only print balloons whose team affiliation is in this list (exact,
+# case-sensitive). KIT teams appear under two affiliation names: "KIT"
+# and "B". Leave empty (or remove the section) to print all balloons.
+# Non-matching balloons are left as todo on DomJudge, never acked.
+#affiliations = ["KIT", "B"]
+
 [domjudge]
 # The trailing "/" is necessary.
-url = "https://www.domjudge.org/demoweb/"
-contest_id = "demo"
-password = "congratulate_grand_masters"
+url = "https://judge.2026.nwerc.eu/"
+# The API keys on the internal contest id, not the shortname. The
+# GCPC 2026 contest's id is "wcm-24" (shortname "GCPC2026").
+# contest_id = "demo"
+contest_id = "nwerc2026"
+user = "balloon"
+password = "examplepassword"
 
 [color]
 # Per-problem balloon color overrides. Keys are problem letters from
 # DomJudge; values are short human-readable color names. Anything not
 # listed here falls back to the color stored in DomJudge's totals.
-A = "red"
-B = "blue"
-C = "green"
-D = "yellow"
+A = "darkpurple"
+B = "grey-green"
+C = "pink"
+D = "light-blue"
+E = "red"
+F = "orange"
+G = "dark-green"
+H = "yellow"
+I = "light-purple"
+J = "skyblue"
+K = "lime"
+L = "gray"
